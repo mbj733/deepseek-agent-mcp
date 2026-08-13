@@ -2,24 +2,23 @@
 /**
  * deepseek-agent-mcp — server core.
  *
- * Exposes DeepSeek (`deepseek-v4-pro`, the same model behind this agent) as an
- * MCP tool so other agents (Claude Desktop, Cursor, DSH, any MCP client) can
- * delegate a task and receive the answer.
+ * Exposes the DeepSeek agent to other MCP clients (Claude Desktop, Cursor, DSH,
+ * any MCP client) through two tools:
+ *
+ *   - `delegate_task`   — the raw model (`deepseek-v4-pro`), stateless, no tools.
+ *   - `run_agent_task`  — the FULL DSH agent: shell + file read/write/edit +
+ *                         subagent + workflow + todo + persistence, operating on
+ *                         a real workspace (it can actually change files).
  *
  * This module builds and returns the {@link McpServer} without binding any
  * transport, so it can be attached to stdio (`src/index.ts`) or an in-memory
- * transport (tests). Credentials resolve in order:
- *   1. `DEEPSEEK_API_KEY` from the process environment.
- *   2. `DEEPSEEK_API_KEY:` read from `~/.dsh/.credentials.yaml` (DSH's own
- *      credential store — DSH's stdio launcher scrubs credential-like env vars,
- *      so this fallback matters there).
+ * transport (tests).
  */
 
-import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
+import { resolveApiKey } from './credentials.js'
+import { runAgentTask } from './agent-runner.js'
 
 export const MODELS = ['deepseek-v4-pro', 'deepseek-v4-flash'] as const
 export type Model = (typeof MODELS)[number]
@@ -27,10 +26,9 @@ export type Model = (typeof MODELS)[number]
 export const DEFAULT_MODEL: Model =
   (process.env.DEEPSEEK_MCP_MODEL as Model) ?? 'deepseek-v4-pro'
 export const BASE_URL = (process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com').replace(/\/+$/, '')
-export const API_KEY_ENV = 'DEEPSEEK_API_KEY'
 export const MAX_TOKENS_CAP = 256_000
 export const SERVER_NAME = 'deepseek-agent-mcp'
-export const SERVER_VERSION = '1.0.0'
+export const SERVER_VERSION = '1.1.0'
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
@@ -46,34 +44,6 @@ export interface ChatResult {
     outputTokens?: number
     reasoningTokens?: number
   }
-}
-
-/** Read `DEEPSEEK_API_KEY:` from DSH's credential file as a fallback. */
-export function readCredentialFileKey(): string | undefined {
-  for (const path of [
-    join(homedir(), '.dsh', '.credentials.yaml'),
-    join(homedir(), '.dsh', 'credentials.yaml'),
-  ]) {
-    try {
-      const text = readFileSync(path, 'utf8')
-      const match = text.match(/^DEEPSEEK_API_KEY\s*:\s*['"]?([^'"\r\n]+)['"]?\s*$/m)
-      if (match?.[1]) return match[1].trim()
-    } catch {
-      // The file is optional; the environment remains the primary source.
-    }
-  }
-  return undefined
-}
-
-export function resolveApiKey(): string {
-  const fromEnv = process.env[API_KEY_ENV]?.trim()
-  if (fromEnv) return fromEnv
-  const fromFile = readCredentialFileKey()
-  if (fromFile) return fromFile
-  throw new Error(
-    `No DeepSeek API key available. Export ${API_KEY_ENV}, or store ` +
-    `"${API_KEY_ENV}: <key>" in ~/.dsh/.credentials.yaml.`,
-  )
 }
 
 /**
@@ -161,15 +131,16 @@ export function createServer(): McpServer {
     version: SERVER_VERSION,
   })
 
+  // ---- Tool 1: raw model -------------------------------------------------
   server.registerTool(
     'delegate_task',
     {
-      title: 'Delegate a task to DeepSeek',
+      title: 'Delegate a task to the DeepSeek model',
       description:
-        'Send a task or question to the DeepSeek agent (deepseek-v4-pro) and return its answer. ' +
-        'Use this whenever you need help with analysis, planning, coding, writing, research, ' +
-        'reasoning, or any work you would hand to an expert assistant. The call is stateless: ' +
-        'put everything the assistant needs into the task (or the optional system prompt).',
+        'Send a task or question to the raw DeepSeek model (deepseek-v4-pro) and return its answer. ' +
+        'Fast and cheap, but has NO tools and cannot touch files. For work that needs a shell, ' +
+        'file edits, or sub-agents, use run_agent_task instead. Stateless: put all context into ' +
+        'the task (or the optional system prompt).',
       inputSchema: {
         task: z
           .string()
@@ -217,6 +188,64 @@ export function createServer(): McpServer {
         content.push({ type: 'text', text: `[usage] ${JSON.stringify(result.usage)}` })
       }
       return { content }
+    },
+  )
+
+  // ---- Tool 2: full DSH agent -------------------------------------------
+  server.registerTool(
+    'run_agent_task',
+    {
+      title: 'Run the full DSH coding agent in a workspace',
+      description:
+        'Run a complete DeepSeek Harness coding agent on a task. The agent has a shell, file ' +
+        'read/write/edit, sub-agent delegation, workflow, todo, and session persistence — it can ' +
+        'actually modify files in the given workspace. This spawns a one-shot `dsh --profile headless` ' +
+        'process; it needs a built deepseek-harness checkout (set DSH_HARNESS_ROOT, or pass harness_root). ' +
+        'Use this for real coding/workspace work; use delegate_task for quick model-only questions.',
+      inputSchema: {
+        task: z
+          .string()
+          .min(1)
+          .describe('The task for the agent. Be specific: goal, files, acceptance criteria.'),
+        workspace: z
+          .string()
+          .optional()
+          .describe('Directory the agent operates on (default: the server process cwd).'),
+        harness_root: z
+          .string()
+          .optional()
+          .describe('Path to the deepseek-harness checkout (default: $DSH_HARNESS_ROOT).'),
+        profile: z
+          .enum(['headless'])
+          .default('headless')
+          .describe('dsh profile to boot (headless = one-shot coding agent).'),
+        timeout_ms: z
+          .number()
+          .int()
+          .min(1000)
+          .max(3_600_000)
+          .default(600_000)
+          .describe('Kill the run after this many milliseconds (default 10 minutes).'),
+      },
+    },
+    async (args) => {
+      const result = await runAgentTask({
+        task: args.task,
+        workspace: args.workspace,
+        harnessRoot: args.harness_root,
+        profile: args.profile,
+        timeoutMs: args.timeout_ms,
+      })
+
+      const content: { type: 'text'; text: string }[] = []
+      if (result.output) content.push({ type: 'text', text: result.output })
+      content.push({
+        type: 'text',
+        text: `[agent] ok=${result.ok} exit=${result.exitCode}${result.timedOut ? ' (timed out)' : ''}` +
+          (result.signal ? ` signal=${result.signal}` : ''),
+      })
+      if (result.stderr) content.push({ type: 'text', text: `[stderr]\n${result.stderr}` })
+      return { content, isError: !result.ok }
     },
   )
 

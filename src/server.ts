@@ -200,7 +200,7 @@ export function createServer(): McpServer {
         'Run a complete DeepSeek Harness coding agent on a task. The agent has a shell, file ' +
         'read/write/edit, sub-agent delegation, workflow, todo, and session persistence — it can ' +
         'actually modify files in the given workspace. This spawns a one-shot `dsh --profile headless` ' +
-        'process; it needs a built deepseek-harness checkout (set DSH_HARNESS_ROOT, or pass harness_root). ' +
+        'process; it needs a built deepseek-harness checkout (set DEEPSEEK_HARNESS_ROOT, or pass harness_root). ' +
         'Use this for real coding/workspace work; use delegate_task for quick model-only questions.',
       inputSchema: {
         task: z
@@ -214,7 +214,7 @@ export function createServer(): McpServer {
         harness_root: z
           .string()
           .optional()
-          .describe('Path to the deepseek-harness checkout (default: $DSH_HARNESS_ROOT).'),
+          .describe('Path to the deepseek-harness checkout (default: $DEEPSEEK_HARNESS_ROOT).'),
         profile: z
           .enum(['headless'])
           .default('headless')

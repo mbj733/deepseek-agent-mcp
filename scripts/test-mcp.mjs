@@ -37,7 +37,7 @@ const agent = await client.callTool({
   name: 'run_agent_task',
   arguments: {
     task: 'Reply with exactly: HEADLESS_OK and nothing else',
-    harness_root: process.env.DSH_HARNESS_ROOT ?? 'D:/deepseek-harness',
+    harness_root: process.env.DEEPSEEK_HARNESS_ROOT ?? 'D:/deepseek-harness',
     timeout_ms: 60_000,
   },
 })

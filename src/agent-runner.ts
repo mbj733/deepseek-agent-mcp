@@ -18,7 +18,7 @@ export interface AgentRunOptions {
   task: string
   /** Working directory the agent operates on (absolute or relative to the server cwd). */
   workspace?: string
-  /** Path to the deepseek-harness checkout (defaults to $DSH_HARNESS_ROOT). */
+  /** Path to the deepseek-harness checkout (defaults to $DEEPSEEK_HARNESS_ROOT). */
   harnessRoot?: string
   /** Override the dsh bin path (defaults to `<harnessRoot>/apps/cli/lib/bin.js`). */
   bin?: string
@@ -43,10 +43,10 @@ export interface AgentRunResult {
 
 function resolveBin(options: AgentRunOptions): string {
   if (options.bin) return resolve(options.bin)
-  const root = options.harnessRoot ?? process.env.DSH_HARNESS_ROOT
+  const root = options.harnessRoot ?? process.env.DEEPSEEK_HARNESS_ROOT
   if (!root) {
     throw new Error(
-      'No harness checkout path. Set DSH_HARNESS_ROOT, or pass `harness_root` to run_agent_task.',
+      'No harness checkout path. Set DEEPSEEK_HARNESS_ROOT, or pass `harness_root` to run_agent_task.',
     )
   }
   const bin = resolve(root, 'apps', 'cli', 'lib', 'bin.js')
